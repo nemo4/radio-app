@@ -78,6 +78,7 @@ class MainActivity : AppCompatActivity() {
         prefs = getSharedPreferences("radio", MODE_PRIVATE)
         // 캐스트 준비 (Google Play 서비스가 없는 기기면 캐스트 버튼만 숨김)
         try { CastContext.getSharedInstance(this) } catch (e: Exception) { }
+        enableOutputSwitcher(this)
         setContentView(buildUi())
         refresh()
         checkUpdate()

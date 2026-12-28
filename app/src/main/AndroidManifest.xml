@@ -48,6 +48,11 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- 출력 전환(Output Switcher): 알림창 미디어 플레이어의 '출력 기기' 목록에 구글 홈이 나오게 함 (안드로이드 13+) -->
+        <receiver
+            android:name="androidx.mediarouter.media.MediaTransferReceiver"
+            android:exported="true" />
+
         <!-- 구글 홈·크롬캐스트 설정 (기본 미디어 수신기) -->
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"

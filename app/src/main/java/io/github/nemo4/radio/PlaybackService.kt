@@ -19,6 +19,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.android.gms.cast.framework.CastContext
+import com.google.android.gms.cast.framework.SessionState
+import com.google.android.gms.cast.framework.SessionTransferCallback
 import com.google.common.util.concurrent.FutureCallback
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -48,17 +50,35 @@ class PlaybackService : MediaSessionService() {
     private var retries = 0
     // 마지막으로 요청받은 방송 (캐스트가 끊겨 휴대폰으로 돌아올 때 씀)
     private var lastStationId: String? = null
+    // 출력 전환에서 '이 휴대폰'을 골라 캐스트 → 휴대폰으로 넘겨받는 중이면 휴대폰에서 이어서 재생
+    private var resumeOnLocal = false
 
     override fun onCreate() {
         super.onCreate()
         exoPlayer = buildExoPlayer()
 
         // 캐스트: Google Play 서비스가 없는 기기면 캐스트 없이 동작
-        castPlayer = try {
-            CastPlayer(CastContext.getSharedInstance(this), CastItemConverter())
-        } catch (e: Exception) {
-            null
-        }
+        val castContext = try { CastContext.getSharedInstance(this) } catch (e: Exception) { null }
+        castPlayer = castContext?.let { CastPlayer(it, CastItemConverter()) }
+        castContext?.addSessionTransferCallback(object : SessionTransferCallback() {
+            override fun onTransferring(transferType: Int) {
+                if (transferType == TRANSFER_TYPE_FROM_REMOTE_TO_LOCAL) resumeOnLocal = true
+            }
+
+            override fun onTransferred(transferType: Int, sessionState: SessionState) {
+                if (transferType != TRANSFER_TYPE_FROM_REMOTE_TO_LOCAL) return
+                // 휴대폰 쪽 전환이 먼저 끝났으면 여기서 재생 시작
+                val s = session
+                if (s != null && s.player === exoPlayer && exoPlayer.mediaItemCount > 0) exoPlayer.play()
+                resumeOnLocal = false
+            }
+
+            override fun onTransferFailed(transferType: Int, reason: Int) {
+                resumeOnLocal = false
+            }
+        })
+        // 알림창 미디어 플레이어의 '출력 기기' 목록에 구글 홈이 나오게 함
+        enableOutputSwitcher(this)
         castPlayer?.setSessionAvailabilityListener(object : SessionAvailabilityListener {
             override fun onCastSessionAvailable() {
                 castPlayer?.let { switchTo(it) }
@@ -148,6 +168,7 @@ class PlaybackService : MediaSessionService() {
      * 휴대폰 ↔ 캐스트 전환
      * - 휴대폰에서 듣던 중 캐스트 연결 → 같은 방송을 구글 홈에서 이어서 재생
      * - 캐스트가 끊김 → 같은 방송을 휴대폰에 '멈춘 상태'로 준비 (갑자기 휴대폰에서 소리 나지 않게)
+     *   단, 출력 전환에서 '이 휴대폰'을 직접 고른 경우는 휴대폰에서 이어서 재생
      * - 멈춘 상태에서 전환되면 아무것도 틀지 않음
      */
     private fun switchTo(target: Player) {
@@ -156,10 +177,11 @@ class PlaybackService : MediaSessionService() {
         if (current === target) return
         val wasPlaying = current.playWhenReady && current.mediaItemCount > 0
         val station = Stations.byId(current.currentMediaItem?.mediaId ?: lastStationId)
+        val resume = target === exoPlayer && resumeOnLocal
         current.stop()
         current.clearMediaItems()
         s.player = target
-        if (station == null || !wasPlaying) return
+        if (station == null || (!wasPlaying && !resume)) return
 
         if (target === castPlayer) {
             val future = worker.submit(Callable { StreamResolver.resolve(station) })
@@ -176,7 +198,7 @@ class PlaybackService : MediaSessionService() {
         } else {
             target.setMediaItem(station.toPlayableItem())
             target.prepare()
-            target.playWhenReady = false
+            target.playWhenReady = resume
         }
     }
 
