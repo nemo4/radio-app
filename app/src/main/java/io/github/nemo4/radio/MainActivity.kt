@@ -1,7 +1,11 @@
 package io.github.nemo4.radio
 
 import android.content.ComponentName
+import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -16,24 +20,32 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.mediarouter.app.MediaRouteButton
+import com.google.android.gms.cast.framework.CastButtonFactory
+import com.google.android.gms.cast.framework.CastContext
 import com.google.common.util.concurrent.ListenableFuture
+import java.io.File
+import java.util.concurrent.Executors
 
 /**
  * 방송 고르기 화면
  * - 재생은 PlaybackService가 맡고, 이 화면은 MediaController로 명령만 보냄
  *   (그래서 화면을 닫아도 재생이 이어짐)
  * - 최근에 들은 방송 순서는 이 기기(SharedPreferences)에만 저장
+ * - 위쪽 바: 앱 이름 + 캐스트 버튼(구글 홈·크롬캐스트), 새 버전이 있으면 업데이트 안내
+ * - 캐스트 버튼·기기 선택 창이 AppCompat 화면을 필요로 해서 AppCompatActivity 사용
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -43,6 +55,15 @@ class MainActivity : ComponentActivity() {
     private lateinit var nowStatus: TextView
     private lateinit var playBtn: TextView
     private val stationViews = mutableMapOf<String, TextView>()
+
+    // 앱 안 업데이트
+    private val background = Executors.newSingleThreadExecutor()
+    private lateinit var updateCard: LinearLayout
+    private lateinit var updateText: TextView
+    private lateinit var updateBtn: TextView
+    private var update: UpdateChecker.Update? = null
+    private var downloaded: File? = null
+    private var downloading = false
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = refresh()
@@ -55,8 +76,26 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("radio", MODE_PRIVATE)
+        // 캐스트 준비 (Google Play 서비스가 없는 기기면 캐스트 버튼만 숨김)
+        try { CastContext.getSharedInstance(this) } catch (e: Exception) { }
         setContentView(buildUi())
         refresh()
+        checkUpdate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // '이 앱에서 설치 허용'을 켜고 돌아왔으면 받아 둔 APK 설치를 이어서 진행
+        val file = downloaded
+        if (file != null && canInstall()) {
+            downloaded = null
+            UpdateChecker.install(this, file)
+        }
+    }
+
+    override fun onDestroy() {
+        background.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onStart() {
@@ -121,6 +160,66 @@ class MainActivity : ComponentActivity() {
         return recent + Stations.ALL.filter { it !in recent }
     }
 
+    // ===== 앱 안 업데이트 =====
+    private fun checkUpdate() {
+        background.execute {
+            val found = UpdateChecker.check() ?: return@execute
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                update = found
+                updateText.text = "새 버전 ${found.tag}이 있습니다"
+                updateCard.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun startUpdate() {
+        val u = update ?: return
+        if (downloading) return
+        downloading = true
+        updateBtn.isEnabled = false
+        updateText.text = "받는 중…"
+        background.execute {
+            try {
+                val file = UpdateChecker.download(this, u) { percent ->
+                    runOnUiThread { if (percent >= 0) updateText.text = "받는 중… $percent%" }
+                }
+                runOnUiThread {
+                    downloading = false
+                    updateBtn.isEnabled = true
+                    updateText.text = "새 버전 ${u.tag} 설치 준비 완료"
+                    updateBtn.text = "설치"
+                    if (canInstall()) {
+                        UpdateChecker.install(this, file)
+                    } else {
+                        // 처음 한 번: '이 앱에서 설치 허용' 설정 화면으로 보냄 → 돌아오면 onResume에서 설치
+                        downloaded = file
+                        updateText.text = "'이 출처 허용'을 켜고 돌아오세요"
+                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    }
+                    updateBtn.setOnClickListener { installDownloaded(file) }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    downloading = false
+                    updateBtn.isEnabled = true
+                    updateText.text = "받기 실패 — 다시 눌러 보세요"
+                }
+            }
+        }
+    }
+
+    private fun installDownloaded(file: File) {
+        if (canInstall()) {
+            UpdateChecker.install(this, file)
+        } else {
+            downloaded = file
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+        }
+    }
+
+    private fun canInstall() = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+
     // ===== 화면 갱신 =====
     private fun refresh() {
         if (!::nowName.isInitialized) return
@@ -128,15 +227,17 @@ class MainActivity : ComponentActivity() {
         val currentId = c?.currentMediaItem?.mediaId
         val active = c != null && isActive(c)
         val station = Stations.byId(currentId) ?: Stations.byId(recentIds().firstOrNull())
+        val casting = c?.deviceInfo?.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
+        val where = if (casting) "📺 캐스트 · " else ""
 
         nowName.text = station?.title ?: "방송을 고르세요"
         val error = c?.playerError
         nowStatus.text = when {
             c == null -> "재생 서비스에 연결 중…"
             error != null -> "재생 오류 (${error.errorCodeName}) — 다시 눌러 보세요"
-            !active -> station?.let { "정지됨 · ${it.freq}" } ?: "정지됨"
-            c.playbackState == Player.STATE_READY && c.isPlaying -> "재생 중 · ${station?.freq ?: ""}"
-            else -> "연결 중…"
+            !active -> where + (station?.let { "정지됨 · ${it.freq}" } ?: "정지됨")
+            c.playbackState == Player.STATE_READY && c.isPlaying -> where + "재생 중 · ${station?.freq ?: ""}"
+            else -> where + "연결 중…"
         }
         nowStatus.setTextColor(if (error != null) COLOR_ERROR else COLOR_SUB)
         playBtn.text = if (active) "■  정지" else "▶  재생"
@@ -154,10 +255,43 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(16), dp(16), dp(16), dp(24))
         }
 
-        root.addView(text("📻 NEMO 라디오", 22f, Color.WHITE, bold = true))
+        // 위쪽 바: 앱 이름 + 캐스트 버튼
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topBar.addView(text("📻 NEMO 라디오", 22f, Color.WHITE, bold = true),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        try {
+            val castBtn = MediaRouteButton(this).apply { contentDescription = "구글 홈·크롬캐스트로 보내기" }
+            CastButtonFactory.setUpMediaRouteButton(applicationContext, castBtn)
+            topBar.addView(castBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+        } catch (e: Exception) {
+            // 캐스트를 쓸 수 없는 기기
+        }
+        root.addView(topBar, matchWidth())
         root.addView(text("앱을 닫아도 알림창에서 계속 재생됩니다", 13f, COLOR_SUB).apply {
-            setPadding(0, dp(2), 0, dp(14))
+            setPadding(0, 0, 0, dp(14))
         })
+
+        // 새 버전 안내 (있을 때만 보임)
+        updateCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+            background = rounded(COLOR_CARD_ON, COLOR_ACCENT)
+            visibility = View.GONE
+        }
+        updateText = text("", 14f, Color.WHITE)
+        updateBtn = text("업데이트", 14f, Color.WHITE, bold = true).apply {
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = rounded(COLOR_ACCENT, COLOR_ACCENT)
+            isClickable = true
+            setOnClickListener { startUpdate() }
+        }
+        updateCard.addView(updateText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        updateCard.addView(updateBtn)
+        root.addView(updateCard, matchWidth().apply { bottomMargin = dp(12) })
 
         // 지금 방송 + 재생/정지
         val nowCard = LinearLayout(this).apply {

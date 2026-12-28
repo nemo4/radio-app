@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 어두운 화면 (NEMO 허브와 같은 톤) -->
-    <style name="Theme.NemoRadio" parent="android:Theme.Material.NoActionBar">
+    <!-- 어두운 화면 (NEMO 허브와 같은 톤). 캐스트 버튼·기기 선택 창 때문에 AppCompat 테마 사용 -->
+    <style name="Theme.NemoRadio" parent="Theme.AppCompat.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
-        <item name="android:colorAccent">@color/accent</item>
+        <item name="colorPrimary">@color/bar</item>
+        <item name="colorAccent">@color/accent</item>
+        <!-- 캐스트 아이콘 색 -->
+        <item name="colorControlNormal">#FFFFFFFF</item>
     </style>
     <color name="bg">#FF121417</color>
+    <color name="bar">#FF1B1E22</color>
     <color name="accent">#FF845EF7</color>
     <color name="icon_bg">#FF7048E8</color>
 </resources>

@@ -40,7 +40,15 @@ data class Station(
         .setMediaMetadata(metadata())
         .build()
 
-    private fun metadata(): MediaMetadata = MediaMetadata.Builder()
+    /** 캐스트로 보낼 항목: 수신기(구글 홈)는 nemo:// 주소를 모르므로 미리 받아 둔 진짜 주소를 넣음 */
+    fun toCastItem(streamUrl: String): MediaItem = MediaItem.Builder()
+        .setMediaId(id)
+        .setUri(Uri.parse(streamUrl))
+        .setMimeType(MimeTypes.APPLICATION_M3U8)
+        .setMediaMetadata(metadata())
+        .build()
+
+    fun metadata(): MediaMetadata = MediaMetadata.Builder()
         .setTitle(title)
         .setArtist(freq)
         .setStation(title)

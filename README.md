@@ -8,12 +8,14 @@
 1. 휴대폰 브라우저로 아래 주소를 열어 APK를 받습니다. (항상 최신 버전)
    - https://github.com/nemo4/radio-app/releases/latest/download/nemo-radio.apk
 2. 처음 한 번은 "출처를 알 수 없는 앱 설치"를 허용합니다. (설정 → 브라우저 앱 → 알 수 없는 앱 설치 허용)
-3. 새 버전은 같은 방법으로 받아 **덮어 설치**하면 됩니다. (설정·최근 재생 목록 유지)
+3. 새 버전이 나오면 앱 위쪽에 **"새 버전이 있습니다 [업데이트]"** 안내가 뜹니다. 누르면 앱이 받아서 설치 화면을 띄웁니다. (처음 한 번은 '이 출처 허용'을 켜야 함, 설정·최근 재생 목록은 유지)
 
 ## 기능
 
 - SBS 파워FM·러브FM, KBS 1라디오·해피FM·클래식FM·쿨FM, MBC 표준FM·FM4U·올댓뮤직, EBS FM, CBS 음악FM
 - 알림창·잠금 화면·블루투스 버튼으로 재생/정지, 이어폰을 빼면 멈춤
+- 위쪽 바의 캐스트 버튼으로 구글 홈·크롬캐스트에 보내기 (구글 기본 미디어 수신기, 웹과 같음). 캐스트가 끊기면 휴대폰으로 돌아와 멈춘 상태로 대기
+- 앱 안 업데이트: 켤 때 GitHub Releases의 최신 버전을 확인
 - 방송사 토큰이 만료돼 끊기면 주소를 새로 받아 자동으로 다시 연결 (최대 3번)
 - 최근에 들은 방송부터 보여 줌 (이 기기에만 저장)
 - MBC는 방송사 주소를 운영자 n8n 중계 서버(`/webhook/radio/mbc`)에서 받아 옴 (웹 라디오와 같음)
@@ -24,8 +26,10 @@
 app/src/main/java/io/github/nemo4/radio/
 ├── Stations.kt        # 방송 목록 (id는 저장 키라 바꾸지 말 것)
 ├── StreamResolver.kt  # 방송사 API에서 실제 m3u8 주소 받기 (30분 기억)
-├── PlaybackService.kt # Media3 재생 서비스 (포그라운드 재생, 알림, 자동 재연결)
-└── MainActivity.kt    # 방송 고르기 화면 (코드로 그림)
+├── PlaybackService.kt # Media3 재생 서비스 (포그라운드 재생, 알림, 자동 재연결, 휴대폰↔캐스트 전환)
+├── Cast.kt            # 캐스트 설정(기본 미디어 수신기) + 재생 항목 ↔ 캐스트 항목 변환
+├── UpdateChecker.kt   # 앱 안 업데이트 (최신 릴리스 확인 → APK 받기 → 설치 화면)
+└── MainActivity.kt    # 방송 고르기 화면 (코드로 그림, 위쪽 바에 캐스트 버튼)
 .github/workflows/build.yml  # APK 빌드 → Releases 업로드
 ```
 
@@ -38,4 +42,4 @@ app/src/main/java/io/github/nemo4/radio/
 
 ## 기술
 
-Kotlin, AndroidX Media3 1.5 (ExoPlayer + HLS + MediaSessionService), minSdk 26(Android 8.0), targetSdk 35
+Kotlin, AndroidX Media3 1.5 (ExoPlayer + HLS + MediaSessionService + CastPlayer), Google Cast SDK, minSdk 26(Android 8.0), targetSdk 35
