@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 어두운 화면 (NEMO 허브와 같은 톤) -->
+    <style name="Theme.NemoRadio" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+    <color name="bg">#FF121417</color>
+    <color name="accent">#FF845EF7</color>
+    <color name="icon_bg">#FF7048E8</color>
+</resources>

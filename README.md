@@ -1,0 +1,41 @@
+# NEMO 라디오 (Android 앱)
+
+[NEMO 유틸리티 허브](https://nemo4.github.io/page/)의 라디오 도구(`radio.html`)를 안드로이드 네이티브 앱으로 만든 것입니다.
+웹(PWA)은 메모리 정리·최근 앱 '모두 닫기'를 하면 꺼지지만, 이 앱은 **재생 중이면 앱을 닫아도 알림창 재생 바와 함께 계속 재생**됩니다.
+
+## 설치 (휴대폰)
+
+1. 휴대폰 브라우저로 아래 주소를 열어 APK를 받습니다. (항상 최신 버전)
+   - https://github.com/nemo4/radio-app/releases/latest/download/nemo-radio.apk
+2. 처음 한 번은 "출처를 알 수 없는 앱 설치"를 허용합니다. (설정 → 브라우저 앱 → 알 수 없는 앱 설치 허용)
+3. 새 버전은 같은 방법으로 받아 **덮어 설치**하면 됩니다. (설정·최근 재생 목록 유지)
+
+## 기능
+
+- SBS 파워FM·러브FM, KBS 1라디오·해피FM·클래식FM·쿨FM, MBC 표준FM·FM4U·올댓뮤직, EBS FM, CBS 음악FM
+- 알림창·잠금 화면·블루투스 버튼으로 재생/정지, 이어폰을 빼면 멈춤
+- 방송사 토큰이 만료돼 끊기면 주소를 새로 받아 자동으로 다시 연결 (최대 3번)
+- 최근에 들은 방송부터 보여 줌 (이 기기에만 저장)
+- MBC는 방송사 주소를 운영자 n8n 중계 서버(`/webhook/radio/mbc`)에서 받아 옴 (웹 라디오와 같음)
+
+## 구조
+
+```text
+app/src/main/java/io/github/nemo4/radio/
+├── Stations.kt        # 방송 목록 (id는 저장 키라 바꾸지 말 것)
+├── StreamResolver.kt  # 방송사 API에서 실제 m3u8 주소 받기 (30분 기억)
+├── PlaybackService.kt # Media3 재생 서비스 (포그라운드 재생, 알림, 자동 재연결)
+└── MainActivity.kt    # 방송 고르기 화면 (코드로 그림)
+.github/workflows/build.yml  # APK 빌드 → Releases 업로드
+```
+
+## 빌드 (PC에 안드로이드 SDK 없이)
+
+- `main`에 푸시하면 GitHub Actions가 APK를 빌드해 Releases에 `v1.0.<실행 번호>`로 올립니다. 버전 번호(versionCode)도 실행 번호를 씁니다.
+- 서명 키는 저장소 비밀값 `RADIO_KEYSTORE_B64`(PKCS12 파일을 base64로), `RADIO_KEYSTORE_PASSWORD`에 있습니다. 키 별칭은 `radio`입니다.
+- **서명 키 원본 파일은 PC에 따로 보관합니다. 잃어버리면 새 키로 만든 앱은 덮어 설치가 안 되어 앱을 지우고 다시 설치해야 합니다.**
+- 로컬에서 빌드하려면 JDK 17·Android SDK를 설치한 뒤 `gradle assembleRelease` (키가 없으면 디버그 키로 서명)
+
+## 기술
+
+Kotlin, AndroidX Media3 1.5 (ExoPlayer + HLS + MediaSessionService), minSdk 26(Android 8.0), targetSdk 35

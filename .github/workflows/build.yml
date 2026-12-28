@@ -1,0 +1,56 @@
+# main에 푸시하면 GitHub 서버에서 APK를 빌드해 Releases에 올림 (PC에 안드로이드 SDK 불필요)
+# 휴대폰에서 받는 주소(항상 최신): https://github.com/nemo4/radio-app/releases/latest/download/nemo-radio.apk
+name: APK 빌드
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      # 서명 키(PKCS12)는 저장소 비밀값에서 꺼내 임시 파일로 씀 (저장소에는 키를 넣지 않음)
+      - name: 서명 키 준비
+        env:
+          KEYSTORE_B64: ${{ secrets.RADIO_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::저장소 비밀값 RADIO_KEYSTORE_B64가 없습니다"
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "RADIO_KEYSTORE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+
+      - name: APK 빌드
+        env:
+          RADIO_KEYSTORE_PASSWORD: ${{ secrets.RADIO_KEYSTORE_PASSWORD }}
+        run: gradle --no-daemon assembleRelease
+
+      - name: Releases에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v1.0.${{ github.run_number }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk nemo-radio.apk
+          # 같은 실행을 다시 돌린 경우 이전 릴리스를 지우고 다시 만듦
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" nemo-radio.apk \
+            --title "NEMO 라디오 $TAG" \
+            --notes "커밋: ${GITHUB_SHA::7} — 휴대폰에서 nemo-radio.apk를 받아 설치(덮어 설치)하세요." \
+            --latest
