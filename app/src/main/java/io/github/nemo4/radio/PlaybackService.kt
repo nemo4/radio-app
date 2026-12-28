@@ -42,7 +42,7 @@ class PlaybackService : MediaSessionService() {
 
     // 방송사 API 호출(주소 받기)용 작업 스레드 — 캐스트는 진짜 주소를 미리 받아야 함
     private val worker = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor())
-    private val mainExecutor by lazy { ContextCompat.getMainExecutor(this) }
+    private val uiExecutor by lazy { ContextCompat.getMainExecutor(this) }
 
     // 토큰 만료·일시적 끊김 때 주소를 새로 받아 다시 시도한 횟수 (재생되면 0으로)
     private var retries = 0
@@ -172,7 +172,7 @@ class PlaybackService : MediaSessionService() {
                 }
 
                 override fun onFailure(t: Throwable) { /* 주소를 못 받으면 캐스트는 빈 상태로 둠 */ }
-            }, mainExecutor)
+            }, uiExecutor)
         } else {
             target.setMediaItem(station.toPlayableItem())
             target.prepare()
