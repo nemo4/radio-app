@@ -19,7 +19,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.android.gms.cast.framework.CastContext
-import com.google.android.gms.cast.framework.SessionState
+import com.google.android.gms.cast.SessionState
 import com.google.android.gms.cast.framework.SessionTransferCallback
 import com.google.common.util.concurrent.FutureCallback
 import com.google.common.util.concurrent.Futures
