@@ -43,6 +43,7 @@ import java.util.concurrent.Executors
  * - 위쪽 바: 로고 + "NEMO 라디오"
  * - 가운데: 방송 카드 3열 (정사각형, 프로그램 이미지 — 없으면 방송사 색 배경 + 채널 이름 + 지금 프로그램)
  * - 아래쪽 고정 미니 플레이어: 방송사 사각형 + 방송 정보·상태 + 캐스트 버튼 + 재생/정지
+ * - 선곡표: 미니 플레이어의 그림·방송 정보를 누르거나 방송 카드를 길게 누르면 PlaylistActivity
  * - 재생은 PlaybackService가 맡고, 이 화면은 MediaController로 명령만 보냄 (화면을 닫아도 재생 유지)
  * - 최근에 들은 방송 순서는 이 기기(SharedPreferences)에만 저장
  * - 캐스트 버튼·기기 선택 창이 AppCompat 화면을 필요로 해서 AppCompatActivity 사용
@@ -397,6 +398,8 @@ class MainActivity : AppCompatActivity() {
             isFocusable = true
             contentDescription = "${s.title} ${s.freq} 재생"
             setOnClickListener { play(s) }
+            // 길게 누르면 이 방송의 지금 프로그램 선곡표
+            setOnLongClickListener { PlaylistActivity.open(this@MainActivity, s.id); true }
         }
         // 프로그램 이미지 (맨 아래 층, 정사각형에 맞게 가운데를 잘라 채움)
         val image = ImageView(this).apply {
@@ -486,6 +489,15 @@ class MainActivity : AppCompatActivity() {
         info.addView(miniTitle)
         info.addView(miniStatus)
         bar.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        // 그림·방송 정보를 누르면 지금(마지막) 방송의 선곡표
+        val openPlaylist = View.OnClickListener {
+            val id = controller?.currentMediaItem?.mediaId ?: recentIds().firstOrNull()
+            if (id != null) PlaylistActivity.open(this, id)
+        }
+        art.setOnClickListener(openPlaylist)
+        info.setOnClickListener(openPlaylist)
+        info.contentDescription = "선곡표 보기"
 
         // 캐스트 버튼 (구글 홈·크롬캐스트)
         try {

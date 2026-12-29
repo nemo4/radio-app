@@ -27,6 +27,11 @@
             </intent-filter>
         </activity>
 
+        <!-- 선곡표 화면 (미니 플레이어를 누르거나 방송 카드를 길게 누르면 열림) -->
+        <activity
+            android:name=".PlaylistActivity"
+            android:exported="false" />
+
         <!-- 실제 재생은 이 서비스가 맡음 (화면을 닫거나 최근 앱에서 지워도 재생 중이면 유지) -->
         <service
             android:name=".PlaybackService"

@@ -23,10 +23,16 @@ object ProgramGuide {
     private const val MIN = 60_000L
     private const val DAYS = "일월화수목금토" // Calendar.SUNDAY(1)부터
 
-    private class Entry(val title: String, val until: Long, val image: String?)
+    private class Entry(val title: String, val until: Long, val image: String?, val key: String?, val date: String?)
 
-    /** 받아 온 결과: 프로그램 이름, 끝나는 시각, 이미지 주소(없으면 null) */
-    private class Found(val title: String, val end: Long, val image: String?)
+    /**
+     * 받아 온 결과: 프로그램 이름, 끝나는 시각, 이미지 주소(없으면 null),
+     * 선곡표용 프로그램 키(방송사마다 형식이 다름, Playlist 참고), 방송 날짜(yyyyMMdd)
+     */
+    private class Found(val title: String, val end: Long, val image: String?, val key: String? = null, val date: String? = null)
+
+    /** 지금 프로그램 정보 (선곡표 화면용) */
+    class Info(val title: String, val image: String?, val key: String?, val date: String)
 
     private val cache = ConcurrentHashMap<String, Entry>()
 
@@ -40,6 +46,14 @@ object ProgramGuide {
     /** 기억해 둔 프로그램 이미지 주소 (네트워크 안 씀, 없으면 null) */
     fun cachedImage(stationId: String?): String? = cache[stationId]?.takeIf { it.title.isNotEmpty() }?.image
 
+    /** 지금 프로그램 정보 (필요하면 받아 옴, 모르면 null) — 네트워크를 쓰므로 화면 스레드가 아닌 곳에서 */
+    fun info(station: Station): Info? {
+        current(station)
+        val e = cache[station.id] ?: return null
+        if (e.title.isEmpty()) return null
+        return Info(e.title, e.image, e.key, e.date ?: ymd(System.currentTimeMillis()))
+    }
+
     /** 지금 프로그램 이름 (기억한 값이 있으면 그것, 없으면 받아 옴) */
     @Synchronized
     fun current(station: Station): String? {
@@ -49,10 +63,10 @@ object ProgramGuide {
         val entry = if (found != null && found.title.isNotBlank()) {
             // 끝나는 시각 30초 뒤에 다시 확인 (최소 1분, 최대 30분)
             val until = (found.end + 30_000).coerceIn(now + MIN, now + 30 * MIN)
-            Entry(found.title.trim(), until, found.image?.takeIf { it.startsWith("https://") })
+            Entry(found.title.trim(), until, found.image?.takeIf { it.startsWith("https://") }, found.key, found.date)
         } else {
             val old = cache[station.id]
-            Entry(old?.title ?: "", now + 5 * MIN, old?.image)
+            Entry(old?.title ?: "", now + 5 * MIN, old?.image, old?.key, old?.date)
         }
         cache[station.id] = entry
         return entry.title.ifEmpty { null }
@@ -76,7 +90,10 @@ object ProgramGuide {
         val info = json.optJSONObject("onair")?.optJSONObject("info") ?: return null
         val title = info.optString("title")
         val image = info.optJSONObject("thumbs")?.optString("640").orEmpty().ifEmpty { info.optString("thumbimg") }
-        return if (title.isEmpty()) null else Found(title, now + 10 * MIN, image.ifEmpty { null })
+        // 선곡표 키: programid의 첫 글자를 V로 바꾼 값 (SBS 홈페이지와 같은 규칙)
+        val pid = info.optString("programid")
+        val key = if (pid.length > 1) "V" + pid.substring(1) else null
+        return if (title.isEmpty()) null else Found(title, now + 10 * MIN, image.ifEmpty { null }, key, ymd(now))
     }
 
     // KBS: service_start_time·service_end_time 형식 "HHmmssff" (예: 09570000 = 9시 57분), 이미지 image_w (640×360)
@@ -93,7 +110,9 @@ object ProgramGuide {
             if (start.length >= 4 && endAt <= day + hhmm(start.substring(0, 4))) endAt += 24 * 60 * MIN // 자정을 넘기는 프로그램
             if (endAt > now) until = endAt
         }
-        return if (title.isEmpty()) null else Found(title, until, item.optString("image_w").ifEmpty { null })
+        // 선곡표 키: program_code, 날짜: program_planned_date(yyyyMMdd)
+        val date = item.optString("program_planned_date").takeIf { it.length == 8 } ?: ymd(now)
+        return if (title.isEmpty()) null else Found(title, until, item.optString("image_w").ifEmpty { null }, item.optString("program_code").ifEmpty { null }, date)
     }
 
     // EBS: nowProgram.title, end "HH:mm", 이미지 programThumbnail (경로만 있어 static.ebs.co.kr/images를 앞에 붙임)
@@ -108,7 +127,9 @@ object ProgramGuide {
             if (endAt > now) until = endAt
         }
         val thumb = p.optString("programThumbnail").takeIf { it.startsWith("/") && it != "null" }
-        return if (title.isEmpty()) null else Found(title, until, thumb?.let { "https://static.ebs.co.kr/images$it" })
+        // EBS는 선곡표를 게시판 글로만 올려서, 키 대신 프로그램 홈페이지 주소를 넣음 (선곡표 화면에서 브라우저로 열기)
+        val home = p.optString("homepageUrl").takeIf { it.startsWith("https://") }
+        return if (title.isEmpty()) null else Found(title, until, thumb?.let { "https://static.ebs.co.kr/images$it" }, home, ymd(now))
     }
 
     // MBC: 주간 편성표 Programs[] {Channel, LiveDays(월~일), StartTime(HHmm), RunningTime(분), ProgramTitle}
@@ -130,7 +151,9 @@ object ProgramGuide {
                 val endAt = startAt + run * MIN
                 if (now in startAt until endAt) {
                     val image = p.optString("ThumbnailPicture").ifEmpty { p.optString("Picture") }
-                    return Found(p.optString("ProgramTitle"), endAt, image.ifEmpty { null }?.replace("http://", "https://"))
+                    // 선곡표 키: "BroadCastID|ProgramGroupID", 날짜: 그 프로그램이 시작한 날
+                    val key = p.optString("BroadCastID") + "|" + p.optString("ProgramGroupID")
+                    return Found(p.optString("ProgramTitle"), endAt, image.ifEmpty { null }?.replace("http://", "https://"), key, ymd(day))
                 }
             }
         }
@@ -157,7 +180,9 @@ object ProgramGuide {
             if (now in startAt until endAt) {
                 val img = p.optJSONObject("program")?.optJSONObject("image")
                 val path = img?.optString("radioProfil").orEmpty().ifEmpty { img?.optString("vod").orEmpty() }
-                return Found(p.optString("name"), endAt, if (path.startsWith("/")) "https://www.cbs.co.kr$path" else null)
+                // 선곡표 키: program.id (예: cbs_P000635)
+                val key = p.optJSONObject("program")?.optString("id")?.ifEmpty { null }
+                return Found(p.optString("name"), endAt, if (path.startsWith("/")) "https://www.cbs.co.kr$path" else null, key, ymd(now))
             }
         }
         return null
@@ -175,6 +200,11 @@ object ProgramGuide {
     }.timeInMillis
 
     private fun dayName(at: Long): String = DAYS[calendar(at).get(Calendar.DAY_OF_WEEK) - 1].toString()
+
+    /** yyyyMMdd (서울 기준) */
+    fun ymd(at: Long): String = calendar(at).let {
+        "%04d%02d%02d".format(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH))
+    }
 
     private fun dateText(at: Long): String = calendar(at).let {
         "%04d-%02d-%02d".format(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH))
