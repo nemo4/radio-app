@@ -10,7 +10,7 @@ import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 지금 방송 중인 프로그램 이름 (방송사 홈페이지가 쓰는 주소에서 받아 옴)
+ * 지금 방송 중인 프로그램 이름·이미지 (방송사 홈페이지가 쓰는 주소에서 받아 옴)
  * - SBS·KBS·EBS: '지금 방송' 응답을 그대로 씀
  * - MBC: 주간 편성표(요일·시작 시각·방송 시간), CBS: 오늘 편성표(시작·끝 시각)로 지금 시각에 맞는 프로그램을 계산
  * - 받은 이름은 그 프로그램이 끝날 때까지(최대 30분) 기억, 실패하면 5분 뒤 다시 시도
@@ -23,7 +23,10 @@ object ProgramGuide {
     private const val MIN = 60_000L
     private const val DAYS = "일월화수목금토" // Calendar.SUNDAY(1)부터
 
-    private class Entry(val title: String, val until: Long)
+    private class Entry(val title: String, val until: Long, val image: String?)
+
+    /** 받아 온 결과: 프로그램 이름, 끝나는 시각, 이미지 주소(없으면 null) */
+    private class Found(val title: String, val end: Long, val image: String?)
 
     private val cache = ConcurrentHashMap<String, Entry>()
 
@@ -34,25 +37,28 @@ object ProgramGuide {
     /** 기억해 둔 프로그램 이름 (네트워크 안 씀, 없으면 null) */
     fun cached(stationId: String?): String? = cache[stationId]?.title?.ifEmpty { null }
 
+    /** 기억해 둔 프로그램 이미지 주소 (네트워크 안 씀, 없으면 null) */
+    fun cachedImage(stationId: String?): String? = cache[stationId]?.takeIf { it.title.isNotEmpty() }?.image
+
     /** 지금 프로그램 이름 (기억한 값이 있으면 그것, 없으면 받아 옴) */
     @Synchronized
     fun current(station: Station): String? {
         val now = System.currentTimeMillis()
         cache[station.id]?.let { if (now < it.until) return it.title.ifEmpty { null } }
         val found = try { fetch(station, now) } catch (e: Exception) { null }
-        val entry = if (found != null && found.first.isNotBlank()) {
+        val entry = if (found != null && found.title.isNotBlank()) {
             // 끝나는 시각 30초 뒤에 다시 확인 (최소 1분, 최대 30분)
-            val until = (found.second + 30_000).coerceIn(now + MIN, now + 30 * MIN)
-            Entry(found.first.trim(), until)
+            val until = (found.end + 30_000).coerceIn(now + MIN, now + 30 * MIN)
+            Entry(found.title.trim(), until, found.image?.takeIf { it.startsWith("https://") })
         } else {
-            Entry(cache[station.id]?.title ?: "", now + 5 * MIN)
+            val old = cache[station.id]
+            Entry(old?.title ?: "", now + 5 * MIN, old?.image)
         }
         cache[station.id] = entry
         return entry.title.ifEmpty { null }
     }
 
-    /** (프로그램 이름, 끝나는 시각) */
-    private fun fetch(s: Station, now: Long): Pair<String, Long>? = when (s.id) {
+    private fun fetch(s: Station, now: Long): Found? = when (s.id) {
         "sbs-power" -> sbs("S07", now)
         "sbs-love" -> sbs("S08", now)
         "mbc-sfm" -> mbc("STFM", now)
@@ -64,14 +70,17 @@ object ProgramGuide {
     }
 
     // SBS: 끝나는 시각을 주지 않으므로 10분마다 다시 확인
-    private fun sbs(channel: String, now: Long): Pair<String, Long>? {
+    // 이미지: thumbs.640 (640×360), 없으면 thumbimg
+    private fun sbs(channel: String, now: Long): Found? {
         val json = JSONObject(get("https://apis.sbs.co.kr/play-api/1.0/onair/channel/$channel?v_type=2&platform=pcweb&protocol=hls&ssl=Y"))
-        val title = json.optJSONObject("onair")?.optJSONObject("info")?.optString("title").orEmpty()
-        return if (title.isEmpty()) null else title to now + 10 * MIN
+        val info = json.optJSONObject("onair")?.optJSONObject("info") ?: return null
+        val title = info.optString("title")
+        val image = info.optJSONObject("thumbs")?.optString("640").orEmpty().ifEmpty { info.optString("thumbimg") }
+        return if (title.isEmpty()) null else Found(title, now + 10 * MIN, image.ifEmpty { null })
     }
 
-    // KBS: service_start_time·service_end_time 형식 "HHmmssff" (예: 09570000 = 9시 57분)
-    private fun kbs(channelCode: String, now: Long): Pair<String, Long>? {
+    // KBS: service_start_time·service_end_time 형식 "HHmmssff" (예: 09570000 = 9시 57분), 이미지 image_w (640×360)
+    private fun kbs(channelCode: String, now: Long): Found? {
         val arr = JSONArray(get("https://static.api.kbs.co.kr/mediafactory/v1/schedule/onair_now?rtype=json&local_station_code=00&channel_code=$channelCode"))
         val item = arr.optJSONObject(0)?.optJSONArray("schedules")?.optJSONObject(0) ?: return null
         val title = item.optString("program_title")
@@ -84,11 +93,11 @@ object ProgramGuide {
             if (start.length >= 4 && endAt <= day + hhmm(start.substring(0, 4))) endAt += 24 * 60 * MIN // 자정을 넘기는 프로그램
             if (endAt > now) until = endAt
         }
-        return if (title.isEmpty()) null else title to until
+        return if (title.isEmpty()) null else Found(title, until, item.optString("image_w").ifEmpty { null })
     }
 
-    // EBS: nowProgram.title, end "HH:mm"
-    private fun ebs(now: Long): Pair<String, Long>? {
+    // EBS: nowProgram.title, end "HH:mm", 이미지 programThumbnail (경로만 있어 static.ebs.co.kr/images를 앞에 붙임)
+    private fun ebs(now: Long): Found? {
         val p = JSONObject(get("https://www.ebs.co.kr/onair/cururentOnair.json?channelCd=RADIO")).optJSONObject("nowProgram") ?: return null
         val title = p.optString("title")
         var until = now + 10 * MIN
@@ -98,11 +107,13 @@ object ProgramGuide {
             if (endAt <= now - 12 * 60 * MIN) endAt += 24 * 60 * MIN
             if (endAt > now) until = endAt
         }
-        return if (title.isEmpty()) null else title to until
+        val thumb = p.optString("programThumbnail").takeIf { it.startsWith("/") && it != "null" }
+        return if (title.isEmpty()) null else Found(title, until, thumb?.let { "https://static.ebs.co.kr/images$it" })
     }
 
     // MBC: 주간 편성표 Programs[] {Channel, LiveDays(월~일), StartTime(HHmm), RunningTime(분), ProgramTitle}
-    private fun mbc(channel: String, now: Long): Pair<String, Long>? {
+    // 이미지: ThumbnailPicture (240×240 정사각형), 없으면 Picture
+    private fun mbc(channel: String, now: Long): Found? {
         val list = mbc?.takeIf { now - it.second < 6 * 60 * MIN }?.first
             ?: JSONObject(get("https://miniunit.imbc.com/Schedule?rtype=json")).getJSONArray("Programs").also { mbc = it to now }
         // 어제 시작해 자정을 넘긴 프로그램도 찾도록 어제·오늘 둘 다 봄
@@ -117,14 +128,18 @@ object ProgramGuide {
                 if (st.length != 4) continue
                 val startAt = day + hhmm(st)
                 val endAt = startAt + run * MIN
-                if (now in startAt until endAt) return p.optString("ProgramTitle") to endAt
+                if (now in startAt until endAt) {
+                    val image = p.optString("ThumbnailPicture").ifEmpty { p.optString("Picture") }
+                    return Found(p.optString("ProgramTitle"), endAt, image.ifEmpty { null }?.replace("http://", "https://"))
+                }
             }
         }
         return null
     }
 
     // CBS: 오늘 편성표 {fm, musicfm, joy4u}[] {startTime, endTime("HH:mm"), name}
-    private fun cbs(media: String, now: Long): Pair<String, Long>? {
+    // 이미지: program.image.radioProfil (400×400), 없으면 vod (경로만 있어 www.cbs.co.kr을 앞에 붙임)
+    private fun cbs(media: String, now: Long): Found? {
         val today = dateText(now)
         val json = cbs?.takeIf { it.second == today }?.first
             ?: JSONObject(post("https://www.cbs.co.kr/schedule/radio/ajax")).also { cbs = it to today }
@@ -139,7 +154,11 @@ object ProgramGuide {
             val startAt = day + hhmm(st)
             var endAt = day + hhmm(en)
             if (endAt <= startAt) endAt += 24 * 60 * MIN
-            if (now in startAt until endAt) return p.optString("name") to endAt
+            if (now in startAt until endAt) {
+                val img = p.optJSONObject("program")?.optJSONObject("image")
+                val path = img?.optString("radioProfil").orEmpty().ifEmpty { img?.optString("vod").orEmpty() }
+                return Found(p.optString("name"), endAt, if (path.startsWith("/")) "https://www.cbs.co.kr$path" else null)
+            }
         }
         return null
     }

@@ -41,7 +41,7 @@ import java.util.concurrent.Executors
 /**
  * 방송 고르기 화면 (음악 앱 같은 배치)
  * - 위쪽 바: 로고 + "NEMO 라디오"
- * - 가운데: 방송 카드 3열 (정사각형, 방송사 색 배경 + 채널 이름 + 지금 프로그램)
+ * - 가운데: 방송 카드 3열 (정사각형, 프로그램 이미지 — 없으면 방송사 색 배경 + 채널 이름 + 지금 프로그램)
  * - 아래쪽 고정 미니 플레이어: 방송사 사각형 + 방송 정보·상태 + 캐스트 버튼 + 재생/정지
  * - 재생은 PlaybackService가 맡고, 이 화면은 MediaController로 명령만 보냄 (화면을 닫아도 재생 유지)
  * - 최근에 들은 방송 순서는 이 기기(SharedPreferences)에만 저장
@@ -56,6 +56,7 @@ class MainActivity : AppCompatActivity() {
 
     // 미니 플레이어
     private lateinit var miniArt: TextView
+    private lateinit var miniImage: ImageView
     private lateinit var miniTitle: TextView
     private lateinit var miniStatus: TextView
     private lateinit var miniPlay: ImageView
@@ -63,7 +64,10 @@ class MainActivity : AppCompatActivity() {
     // 방송 카드 (재생 중 표시를 바꾸기 위해 기억)
     private val tiles = mutableMapOf<String, Tile>()
 
-    private class Tile(val frame: FrameLayout, val badge: TextView, val program: TextView, val freq: String)
+    private class Tile(
+        val frame: FrameLayout, val image: ImageView, val brand: TextView,
+        val badge: TextView, val program: TextView, val freq: String
+    )
 
     // 지금 프로그램 이름 갱신 (화면이 보일 때만 1분마다)
     private val handler = Handler(Looper.getMainLooper())
@@ -197,6 +201,10 @@ class MainActivity : AppCompatActivity() {
     private fun showProgram(id: String) {
         val tile = tiles[id] ?: return
         tile.program.text = ProgramGuide.cached(id) ?: tile.freq
+        // 프로그램 이미지 (있으면 방송사 이름에 어두운 띠를 깔아 잘 보이게)
+        ImageLoader.load(ProgramGuide.cachedImage(id), tile.image) { ok ->
+            tile.brand.background = if (ok) rounded(Color.argb(140, 0, 0, 0), dp(6)) else null
+        }
         refresh()
     }
 
@@ -269,10 +277,12 @@ class MainActivity : AppCompatActivity() {
         if (station != null) {
             miniArt.text = station.brand
             miniArt.background = brandGradient(station.brand, dp(6))
+            ImageLoader.load(ProgramGuide.cachedImage(station.id), miniImage) { }
             miniTitle.text = station.title
         } else {
             miniArt.text = "📻"
             miniArt.background = brandGradient("", dp(6))
+            ImageLoader.load(null, miniImage) { }
             miniTitle.text = "방송을 고르세요"
         }
         val error = c?.playerError
@@ -388,19 +398,28 @@ class MainActivity : AppCompatActivity() {
             contentDescription = "${s.title} ${s.freq} 재생"
             setOnClickListener { play(s) }
         }
-        // 방송사 이름 (왼쪽 위, 크게)
-        frame.addView(text(s.brand, 22f, Color.WHITE, bold = true).apply {
-            setPadding(dp(10), dp(8), dp(10), 0)
-            alpha = 0.95f
-        }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
+        // 프로그램 이미지 (맨 아래 층, 정사각형에 맞게 가운데를 잘라 채움)
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = null
+        }
+        frame.addView(image, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        // 방송사 이름 (왼쪽 위)
+        val brand = text(s.brand, 18f, Color.WHITE, bold = true).apply {
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+        }
+        frame.addView(brand, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+            topMargin = dp(6); marginStart = dp(6)
+        })
 
         // 채널 이름 + 주파수 (왼쪽 아래, 아래쪽을 살짝 어둡게)
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(16), dp(8), dp(8))
+            setPadding(dp(10), dp(20), dp(8), dp(8))
             background = GradientDrawable(
                 GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(Color.argb(150, 0, 0, 0), Color.TRANSPARENT)
+                intArrayOf(Color.argb(190, 0, 0, 0), Color.TRANSPARENT)
             )
         }
         bottom.addView(text(s.channel, 14f, Color.WHITE, bold = true).apply {
@@ -429,7 +448,7 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(8); marginEnd = dp(8)
         })
 
-        tiles[s.id] = Tile(frame, badge, program, s.freq)
+        tiles[s.id] = Tile(frame, image, brand, badge, program, s.freq)
         return frame
     }
 
@@ -441,8 +460,19 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(COLOR_BAR)
         }
 
+        // 방송사 색 사각형 + 그 위에 프로그램 이미지 (둥근 모서리로 잘림)
+        val art = FrameLayout(this).apply {
+            background = rounded(COLOR_CARD, dp(6))
+            clipToOutline = true
+        }
         miniArt = text("", 13f, Color.WHITE, bold = true).apply { gravity = Gravity.CENTER }
-        bar.addView(miniArt, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) })
+        miniImage = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = null
+        }
+        art.addView(miniArt, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        art.addView(miniImage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        bar.addView(art, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) })
 
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         miniTitle = text("", 16f, Color.WHITE, bold = true).apply {

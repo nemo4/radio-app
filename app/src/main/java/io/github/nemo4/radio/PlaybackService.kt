@@ -34,7 +34,7 @@ import java.util.concurrent.Executors
  *   화면을 닫거나 최근 앱 '모두 닫기'를 해도 계속 재생됨
  * - 알림창·잠금 화면·블루투스 버튼으로 재생/정지 가능
  * - 캐스트 연결: 구글 홈에 연결되면 재생을 CastPlayer로 넘기고, 끊기면 휴대폰(ExoPlayer)으로 돌아옴
- * - 알림·실시간 정보 두 번째 줄에 지금 프로그램 이름 표시 (1분마다 확인, 바뀌면 갱신)
+ * - 알림·실시간 정보 두 번째 줄에 지금 프로그램 이름, 그림에 프로그램 이미지 표시 (1분마다 확인, 바뀌면 갱신)
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -206,11 +206,13 @@ class PlaybackService : MediaSessionService() {
         val station = Stations.byId(p.currentMediaItem?.mediaId) ?: return
         worker.execute {
             val program = ProgramGuide.current(station)
+            val image = ProgramGuide.cachedImage(station.id)
             uiExecutor.execute {
                 val item = exoPlayer.currentMediaItem ?: return@execute
                 if (session?.player !== exoPlayer || item.mediaId != station.id) return@execute
-                val meta = station.metadata(program)
-                if (item.mediaMetadata.artist?.toString() == meta.artist?.toString()) return@execute
+                val meta = station.metadata(program, image)
+                if (item.mediaMetadata.artist?.toString() == meta.artist?.toString() &&
+                    item.mediaMetadata.artworkUri == meta.artworkUri) return@execute
                 exoPlayer.replaceMediaItem(
                     exoPlayer.currentMediaItemIndex,
                     item.buildUpon().setMediaMetadata(meta).build()

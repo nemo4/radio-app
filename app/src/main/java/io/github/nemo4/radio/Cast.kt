@@ -15,6 +15,7 @@ import com.google.android.gms.cast.framework.SessionProvider
 import com.google.android.gms.cast.framework.media.CastMediaOptions
 import com.google.android.gms.cast.CastMediaControlIntent
 import org.json.JSONObject
+import com.google.android.gms.common.images.WebImage
 import com.google.android.gms.cast.MediaMetadata as CastMetadata
 
 /**
@@ -52,6 +53,8 @@ class CastItemConverter : MediaItemConverter {
         val metadata = CastMetadata(CastMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
             putString(CastMetadata.KEY_TITLE, mediaItem.mediaMetadata.title?.toString() ?: "NEMO 라디오")
             putString(CastMetadata.KEY_ARTIST, mediaItem.mediaMetadata.artist?.toString() ?: "")
+            // 구글 홈(화면 있는 기기)에 프로그램 이미지 표시
+            mediaItem.mediaMetadata.artworkUri?.let { addImage(WebImage(it)) }
         }
         val info = MediaInfo.Builder(uri)
             .setStreamType(MediaInfo.STREAM_TYPE_LIVE)
