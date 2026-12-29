@@ -15,6 +15,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -25,7 +26,7 @@ import java.util.concurrent.Executors
 /**
  * 선곡표 화면: 지금(마지막으로 받은) 프로그램의 오늘 선곡표
  * - 위쪽: ← 뒤로 + 프로그램 이미지·이름·방송·날짜 + 새로고침
- * - 아래: 곡 목록 (최근 곡이 위, 앨범 이미지·제목·가수·나온 시각)
+ * - 아래: 곡 목록 (최근 곡이 위, 앨범 이미지·제목·가수·나온 시각, 오른쪽 ＋로 '저장한 곡'에 담기)
  * - EBS처럼 앱 안 선곡표가 안 되는 방송은 프로그램 홈페이지 열기 버튼을 보여 줌
  */
 class PlaylistActivity : AppCompatActivity() {
@@ -53,6 +54,7 @@ class PlaylistActivity : AppCompatActivity() {
     private lateinit var listBox: LinearLayout
     private lateinit var message: TextView
     private lateinit var homeBtn: TextView
+    private var currentInfo: ProgramGuide.Info? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -87,6 +89,7 @@ class PlaylistActivity : AppCompatActivity() {
             } else null
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
+                currentInfo = info
                 showHeader(info)
                 when {
                     info == null -> showMessage("지금 프로그램 정보를 받지 못했습니다.\n잠시 뒤 새로고침해 보세요.")
@@ -116,10 +119,11 @@ class PlaylistActivity : AppCompatActivity() {
             return
         }
         message.visibility = View.GONE
+        val saved = SongStore.keys(this)
         songs.forEachIndexed { i, song ->
             if (i > 0) listBox.addView(View(this).apply { setBackgroundColor(COLOR_LINE) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply { marginStart = dp(64) })
-            listBox.addView(songRow(song), matchWidth())
+            listBox.addView(songRow(song, SongStore.keyOf(song.title, song.artist) in saved), matchWidth())
         }
     }
 
@@ -210,7 +214,7 @@ class PlaylistActivity : AppCompatActivity() {
     }
 
     /** 곡 한 줄: 앨범 이미지 + 제목·가수 + 나온 시각 */
-    private fun songRow(song: Playlist.Song): View {
+    private fun songRow(song: Playlist.Song, initiallySaved: Boolean): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -236,8 +240,39 @@ class PlaylistActivity : AppCompatActivity() {
         row.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         song.time?.let { row.addView(text(it, 12f, COLOR_SUB).apply { setPadding(dp(8), 0, 0, 0) }) }
+
+        // 저장 버튼: ＋ 누르면 '저장한 곡'에 담고 ✓, 다시 누르면 빼기
+        var isSaved = initiallySaved
+        val saveBtn = text("", 20f, Color.WHITE).apply { gravity = Gravity.CENTER }
+        fun paint() {
+            saveBtn.text = if (isSaved) "✓" else "＋"
+            saveBtn.setTextColor(if (isSaved) COLOR_ACCENT else COLOR_SUB)
+            saveBtn.contentDescription = if (isSaved) "저장한 곡에서 빼기" else "저장한 곡에 담기"
+        }
+        paint()
+        saveBtn.isClickable = true
+        saveBtn.setOnClickListener {
+            if (isSaved) {
+                SongStore.remove(this, SongStore.keyOf(song.title, song.artist))
+                toast("저장한 곡에서 뺐습니다")
+            } else {
+                SongStore.add(this, SongStore.Saved(
+                    song.title, song.artist, song.image, station.title,
+                    currentInfo?.title, currentInfo?.date, song.time, System.currentTimeMillis()
+                ))
+                toast("저장한 곡에 담았습니다")
+            }
+            isSaved = !isSaved
+            paint()
+        }
+        val ripple = android.util.TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
+        saveBtn.setBackgroundResource(ripple.resourceId)
+        row.addView(saveBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(4) })
         return row
     }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     private fun iconButton(label: String, desc: String, onClick: () -> Unit) = text(label, 22f, Color.WHITE).apply {
         gravity = Gravity.CENTER

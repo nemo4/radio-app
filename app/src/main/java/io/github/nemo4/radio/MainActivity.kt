@@ -40,7 +40,7 @@ import java.util.concurrent.Executors
 
 /**
  * 방송 고르기 화면 (음악 앱 같은 배치)
- * - 위쪽 바: 로고 + "NEMO 라디오"
+ * - 위쪽 바: 로고 + "NEMO 라디오" + 오른쪽 저장한 곡 버튼(SavedActivity)
  * - 가운데: 방송 카드 3열 (정사각형, 프로그램 이미지 — 없으면 방송사 색 배경 + 채널 이름 + 지금 프로그램)
  * - 아래쪽 고정 미니 플레이어: 방송사 사각형 + 방송 정보·상태 + 캐스트 버튼 + 재생/정지
  * - 선곡표: 미니 플레이어의 그림·방송 정보를 누르거나 방송 카드를 길게 누르면 PlaylistActivity
@@ -320,7 +320,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(8), dp(16), dp(24))
         }
 
-        // 위쪽 바: 로고 + NEMO 라디오
+        // 위쪽 바: 로고 + NEMO 라디오 + (오른쪽) 저장한 곡
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -333,7 +333,18 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(logo, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
         topBar.addView(text("NEMO 라디오", 24f, Color.WHITE, bold = true).apply {
             letterSpacing = -0.02f
-        })
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val savedBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_saved)
+            contentDescription = "저장한 곡"
+            scaleType = ImageView.ScaleType.CENTER
+            isClickable = true
+            val ripple = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
+            setBackgroundResource(ripple.resourceId)
+            setOnClickListener { SavedActivity.open(this@MainActivity) }
+        }
+        topBar.addView(savedBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
         content.addView(topBar, matchWidth())
 
         // 새 버전 안내 (있을 때만 보임)

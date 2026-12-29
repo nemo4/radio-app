@@ -32,6 +32,11 @@
             android:name=".PlaylistActivity"
             android:exported="false" />
 
+        <!-- 저장한 곡 화면 (메인 위쪽 바 오른쪽 버튼) -->
+        <activity
+            android:name=".SavedActivity"
+            android:exported="false" />
+
         <!-- 실제 재생은 이 서비스가 맡음 (화면을 닫거나 최근 앱에서 지워도 재생 중이면 유지) -->
         <service
             android:name=".PlaybackService"
