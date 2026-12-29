@@ -21,7 +21,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -35,10 +34,12 @@ import java.util.concurrent.Executors
 
 /**
  * 공유 받기: Shazam·YouTube Music 등에서 [공유 → NEMO 라디오]로 보낸 곡을 '저장한 곡'에 담는 화면
- * - 공유 문구의 링크로 곡 정보를 받아 옴
- *   - Shazam 곡 페이지: 구조 데이터(MusicRecording)의 곡 이름·가수 + og:image
- *   - YouTube·YouTube Music: 공개 oEmbed(제목·채널·썸네일)
- *   - 그 밖: "… by …"(Shazam 영어 문구), "A - B" 형식, 못 읽으면 문구 전체를 제목 칸에
+ * - 곡 정보 읽기
+ *   - Shazam: 공유 문구 "제목(가수 제공) 링크" (영어는 "… by …")에서 읽음
+ *     (Shazam 곡 페이지는 곡과 상관없는 기본 데이터를 보내고 자동 접속을 막아 쓰지 않음)
+ *   - YouTube·YouTube Music 링크: 공개 oEmbed(제목·채널·썸네일)
+ *   - 그 밖: "A - B" 형식, 못 읽으면 문구 전체를 제목 칸에
+ *   - 앨범 이미지가 없으면 애플 공개 iTunes 검색 API로 찾음 (가수 이름이 맞을 때만)
  * - 저장 전에 제목·가수를 고칠 수 있음 (⇅로 서로 바꾸기)
  * - 마지막으로 들은 방송과 지금 프로그램을 '어디서 들었는지'로 함께 저장 (체크 해제 가능)
  */
@@ -94,13 +95,21 @@ class ShareActivity : AppCompatActivity() {
         status.text = "곡 정보를 확인하는 중…"
         background.execute {
             val url = URL_RE.find(text)?.value?.trimEnd('.', ',', ')')
+            val parsed = parseText(text, subject)
             val fromLink = url?.let { runCatching { fromLink(it) }.getOrNull() }
+            val best = fromLink ?: parsed
+            // 앨범 이미지 찾기 (링크에서 못 받았을 때)
+            val art = best.image ?: runCatching { itunesImage(best.title, best.artist) }.getOrNull()
             val info = station?.let { runCatching { ProgramGuide.info(it) }.getOrNull() }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 if (fromLink != null) fill(fromLink)
-                status.text = if (fromLink != null) "곡 정보를 확인했습니다. 맞는지 보고 저장하세요."
-                else "문구에서 읽은 내용입니다. 맞게 고친 뒤 저장하세요."
+                if (art != null && foundImage == null) {
+                    foundImage = art
+                    ImageLoader.load(art, image) { }
+                }
+                status.text = if (best.artist.isNotEmpty()) "곡 정보를 읽었습니다. 맞는지 보고 저장하세요."
+                else "제목·가수를 맞게 고친 뒤 저장하세요."
                 program = info?.title
                 updateFrom()
             }
@@ -157,6 +166,10 @@ class ShareActivity : AppCompatActivity() {
     /** 링크 없이 문구만으로 추측 */
     private fun parseText(text: String, subject: String?): Found {
         val plain = URL_RE.replace(text, "").replace(Regex("""\s+"""), " ").trim()
+        // Shazam 한국어 문구: "<제목>(<가수> 제공)"
+        Regex("""^(.+)\((.+?) 제공\)$""").find(plain)?.let {
+            return Found(it.groupValues[1].trim(), it.groupValues[2].trim(), null)
+        }
         // Shazam 영어 문구: "I used Shazam to discover <제목> by <가수>."
         Regex("""discover (.+) by (.+?)\.?$""", RegexOption.IGNORE_CASE).find(plain)?.let {
             return Found(it.groupValues[1].trim(), it.groupValues[2].trim(), null)
@@ -172,35 +185,25 @@ class ShareActivity : AppCompatActivity() {
     private fun fromLink(url: String): Found? {
         val host = runCatching { URL(url).host.lowercase() }.getOrNull() ?: return null
         return when {
-            "shazam" in host || host == "shz.am" -> fromShazam(url)
             "youtube.com" in host || host == "youtu.be" -> fromYoutube(url)
             else -> null
         }
     }
 
-    private fun fromShazam(url: String): Found? {
-        val html = get(url)
-        val ld = Regex("""<script[^>]*application/ld\+json[^>]*>([\s\S]*?)</script>""").findAll(html)
-        for (m in ld) {
-            val json = runCatching { JSONObject(m.groupValues[1]) }.getOrNull() ?: continue
-            if (json.optString("@type") != "MusicRecording") continue
-            val title = json.optString("name").trim()
-            if (title.isEmpty()) continue
-            return Found(htmlDecode(title), htmlDecode(artistOf(json.opt("byArtist"))), metaImage(html))
+    /** iTunes 검색으로 앨범 이미지 (가수 이름이 맞는 첫 결과, 600px) */
+    private fun itunesImage(title: String, artist: String): String? {
+        if (title.isBlank() || artist.isBlank()) return null
+        val q = URLEncoder.encode("$title $artist", "UTF-8")
+        val results = JSONObject(get("https://itunes.apple.com/search?entity=song&limit=10&term=$q")).optJSONArray("results") ?: return null
+        val want = artist.lowercase().replace(" ", "")
+        for (i in 0 until results.length()) {
+            val o = results.optJSONObject(i) ?: continue
+            val name = o.optString("artistName").lowercase().replace(" ", "")
+            if (name.isEmpty() || !(name.contains(want) || want.contains(name))) continue
+            return o.optString("artworkUrl100").ifEmpty { null }?.replace("100x100bb", "600x600bb")
         }
         return null
     }
-
-    /** byArtist는 문자열, {name}, [{name}…] 중 하나 */
-    private fun artistOf(v: Any?): String = when (v) {
-        is String -> v
-        is JSONObject -> v.optString("name")
-        is JSONArray -> (0 until v.length()).map { artistOf(v.opt(it)) }.filter { it.isNotBlank() }.joinToString(", ")
-        else -> ""
-    }.trim()
-
-    private fun metaImage(html: String): String? =
-        Regex("""<meta[^>]+property="og:image"[^>]+content="([^"]+)"""").find(html)?.groupValues?.get(1)
 
     private fun fromYoutube(url: String): Found? {
         val json = JSONObject(get("https://www.youtube.com/oembed?format=json&url=" + URLEncoder.encode(url, "UTF-8")))
