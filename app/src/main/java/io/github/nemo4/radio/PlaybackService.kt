@@ -2,6 +2,8 @@ package io.github.nemo4.radio
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.cast.CastPlayer
@@ -19,8 +21,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.android.gms.cast.framework.CastContext
-import com.google.android.gms.cast.SessionState
-import com.google.android.gms.cast.framework.SessionTransferCallback
 import com.google.common.util.concurrent.FutureCallback
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -34,6 +34,7 @@ import java.util.concurrent.Executors
  *   화면을 닫거나 최근 앱 '모두 닫기'를 해도 계속 재생됨
  * - 알림창·잠금 화면·블루투스 버튼으로 재생/정지 가능
  * - 캐스트 연결: 구글 홈에 연결되면 재생을 CastPlayer로 넘기고, 끊기면 휴대폰(ExoPlayer)으로 돌아옴
+ * - 알림·실시간 정보 두 번째 줄에 지금 프로그램 이름 표시 (1분마다 확인, 바뀌면 갱신)
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -50,8 +51,15 @@ class PlaybackService : MediaSessionService() {
     private var retries = 0
     // 마지막으로 요청받은 방송 (캐스트가 끊겨 휴대폰으로 돌아올 때 씀)
     private var lastStationId: String? = null
-    // 출력 전환에서 '이 휴대폰'을 골라 캐스트 → 휴대폰으로 넘겨받는 중이면 휴대폰에서 이어서 재생
-    private var resumeOnLocal = false
+
+    // 프로그램 이름 확인 (재생 중일 때만, 1분마다)
+    private val handler = Handler(Looper.getMainLooper())
+    private val guideTick = object : Runnable {
+        override fun run() {
+            updateProgramInfo()
+            handler.postDelayed(this, 60_000)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -60,25 +68,6 @@ class PlaybackService : MediaSessionService() {
         // 캐스트: Google Play 서비스가 없는 기기면 캐스트 없이 동작
         val castContext = try { CastContext.getSharedInstance(this) } catch (e: Exception) { null }
         castPlayer = castContext?.let { CastPlayer(it, CastItemConverter()) }
-        castContext?.addSessionTransferCallback(object : SessionTransferCallback() {
-            override fun onTransferring(transferType: Int) {
-                if (transferType == TRANSFER_TYPE_FROM_REMOTE_TO_LOCAL) resumeOnLocal = true
-            }
-
-            override fun onTransferred(transferType: Int, sessionState: SessionState) {
-                if (transferType != TRANSFER_TYPE_FROM_REMOTE_TO_LOCAL) return
-                // 휴대폰 쪽 전환이 먼저 끝났으면 여기서 재생 시작
-                val s = session
-                if (s != null && s.player === exoPlayer && exoPlayer.mediaItemCount > 0) exoPlayer.play()
-                resumeOnLocal = false
-            }
-
-            override fun onTransferFailed(transferType: Int, reason: Int) {
-                resumeOnLocal = false
-            }
-        })
-        // 알림창 미디어 플레이어의 '출력 기기' 목록에 구글 홈이 나오게 함
-        enableOutputSwitcher(this)
         castPlayer?.setSessionAvailabilityListener(object : SessionAvailabilityListener {
             override fun onCastSessionAvailable() {
                 castPlayer?.let { switchTo(it) }
@@ -118,6 +107,8 @@ class PlaybackService : MediaSessionService() {
                 }
             })
             .build()
+
+        handler.post(guideTick)
     }
 
     private fun buildExoPlayer(): ExoPlayer {
@@ -154,11 +145,15 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) retries = 0
+                if (isPlaying) {
+                    retries = 0
+                    updateProgramInfo()
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                retries = 0
+                // 프로그램 이름만 바꾼 경우(PLAYLIST_CHANGED)는 재시도 횟수를 그대로 둠
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) retries = 0
             }
         })
         return player
@@ -168,7 +163,6 @@ class PlaybackService : MediaSessionService() {
      * 휴대폰 ↔ 캐스트 전환
      * - 휴대폰에서 듣던 중 캐스트 연결 → 같은 방송을 구글 홈에서 이어서 재생
      * - 캐스트가 끊김 → 같은 방송을 휴대폰에 '멈춘 상태'로 준비 (갑자기 휴대폰에서 소리 나지 않게)
-     *   단, 출력 전환에서 '이 휴대폰'을 직접 고른 경우는 휴대폰에서 이어서 재생
      * - 멈춘 상태에서 전환되면 아무것도 틀지 않음
      */
     private fun switchTo(target: Player) {
@@ -177,11 +171,10 @@ class PlaybackService : MediaSessionService() {
         if (current === target) return
         val wasPlaying = current.playWhenReady && current.mediaItemCount > 0
         val station = Stations.byId(current.currentMediaItem?.mediaId ?: lastStationId)
-        val resume = target === exoPlayer && resumeOnLocal
         current.stop()
         current.clearMediaItems()
         s.player = target
-        if (station == null || (!wasPlaying && !resume)) return
+        if (station == null || !wasPlaying) return
 
         if (target === castPlayer) {
             val future = worker.submit(Callable { StreamResolver.resolve(station) })
@@ -198,7 +191,31 @@ class PlaybackService : MediaSessionService() {
         } else {
             target.setMediaItem(station.toPlayableItem())
             target.prepare()
-            target.playWhenReady = resume
+            target.playWhenReady = false
+        }
+    }
+
+    /**
+     * 지금 프로그램 이름을 받아 재생 항목 정보(알림·실시간 정보 두 번째 줄)에 넣음
+     * - 주소가 같은 항목으로 바꾸므로 재생은 끊기지 않음 (정보만 갱신)
+     * - 캐스트 중에는 수신기 쪽 항목을 다시 불러오게 되므로 하지 않음
+     */
+    private fun updateProgramInfo() {
+        val p = session?.player ?: return
+        if (p !== exoPlayer || !p.playWhenReady || p.mediaItemCount == 0) return
+        val station = Stations.byId(p.currentMediaItem?.mediaId) ?: return
+        worker.execute {
+            val program = ProgramGuide.current(station)
+            uiExecutor.execute {
+                val item = exoPlayer.currentMediaItem ?: return@execute
+                if (session?.player !== exoPlayer || item.mediaId != station.id) return@execute
+                val meta = station.metadata(program)
+                if (item.mediaMetadata.artist?.toString() == meta.artist?.toString()) return@execute
+                exoPlayer.replaceMediaItem(
+                    exoPlayer.currentMediaItemIndex,
+                    item.buildUpon().setMediaMetadata(meta).build()
+                )
+            }
         }
     }
 
@@ -213,6 +230,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(guideTick)
         castPlayer?.setSessionAvailabilityListener(null)
         session?.release()
         session = null

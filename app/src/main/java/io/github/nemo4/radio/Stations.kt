@@ -25,7 +25,7 @@ data class Station(
     /** 컨트롤러(화면)가 서비스에 보내는 요청용: 주소 없이 id와 표시 정보만 */
     fun toRequestItem(): MediaItem = MediaItem.Builder()
         .setMediaId(id)
-        .setMediaMetadata(metadata())
+        .setMediaMetadata(metadata(ProgramGuide.cached(id)))
         .build()
 
     /**
@@ -37,7 +37,7 @@ data class Station(
         .setMediaId(id)
         .setUri(if (kind == Kind.DIRECT) Uri.parse(source) else Uri.parse("nemo://$id"))
         .setMimeType(MimeTypes.APPLICATION_M3U8)
-        .setMediaMetadata(metadata())
+        .setMediaMetadata(metadata(ProgramGuide.cached(id)))
         .build()
 
     /** 캐스트로 보낼 항목: 수신기(구글 홈)는 nemo:// 주소를 모르므로 미리 받아 둔 진짜 주소를 넣음 */
@@ -45,12 +45,13 @@ data class Station(
         .setMediaId(id)
         .setUri(Uri.parse(streamUrl))
         .setMimeType(MimeTypes.APPLICATION_M3U8)
-        .setMediaMetadata(metadata())
+        .setMediaMetadata(metadata(ProgramGuide.cached(id)))
         .build()
 
-    fun metadata(): MediaMetadata = MediaMetadata.Builder()
+    /** 재생 정보: 첫 줄 방송 이름, 둘째 줄 지금 프로그램(모르면 주파수) */
+    fun metadata(program: String? = null): MediaMetadata = MediaMetadata.Builder()
         .setTitle(title)
-        .setArtist(freq)
+        .setArtist(program ?: freq)
         .setStation(title)
         .setIsPlayable(true)
         .setIsBrowsable(false)

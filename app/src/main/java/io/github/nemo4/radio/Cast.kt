@@ -14,8 +14,6 @@ import com.google.android.gms.cast.framework.OptionsProvider
 import com.google.android.gms.cast.framework.SessionProvider
 import com.google.android.gms.cast.framework.media.CastMediaOptions
 import com.google.android.gms.cast.CastMediaControlIntent
-import androidx.mediarouter.media.MediaRouter
-import androidx.mediarouter.media.MediaRouterParams
 import org.json.JSONObject
 import com.google.android.gms.cast.MediaMetadata as CastMetadata
 
@@ -23,7 +21,6 @@ import com.google.android.gms.cast.MediaMetadata as CastMetadata
  * 구글 홈·크롬캐스트 설정 (AndroidManifest의 OPTIONS_PROVIDER_CLASS_NAME이 가리킴)
  * - 구글 기본 미디어 수신기 사용 (웹 radio.html의 캐스트와 같음)
  * - 캐스트 SDK의 자체 알림·미디어 세션은 끔 (알림은 Media3 재생 서비스 하나만 보이게)
- * - 출력 전환에서 '이 휴대폰'을 고르면 캐스트 → 휴대폰으로 넘겨받기 허용 (setRemoteToLocalEnabled)
  */
 class CastOptionsProvider : OptionsProvider {
     override fun getCastOptions(context: Context): CastOptions {
@@ -35,29 +32,10 @@ class CastOptionsProvider : OptionsProvider {
             .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
             .setCastMediaOptions(mediaOptions)
             .setStopReceiverApplicationWhenEndingSession(true)
-            .setRemoteToLocalEnabled(true)
             .build()
     }
 
     override fun getAdditionalSessionProviders(context: Context): List<SessionProvider>? = null
-}
-
-/**
- * 출력 전환(Output Switcher) 켜기: 알림창·잠금 화면 미디어 플레이어의 '출력 기기' 버튼 목록에
- * 구글 홈·크롬캐스트가 나오고, 고르면 앱을 열지 않고 캐스트로 넘어감 (안드로이드 13 이상)
- * - 화면 스레드에서 호출 (재생 서비스·화면 시작 때)
- */
-fun enableOutputSwitcher(context: Context) {
-    try {
-        MediaRouter.getInstance(context).setRouterParams(
-            MediaRouterParams.Builder()
-                .setOutputSwitcherEnabled(true)
-                .setTransferToLocalEnabled(true) // 캐스트 → 휴대폰으로 되돌리기 허용
-                .build()
-        )
-    } catch (e: Exception) {
-        // 오래된 기기·구글 서비스 없음: 앱 안 캐스트 버튼만 사용
-    }
 }
 
 /**

@@ -10,6 +10,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
@@ -39,7 +41,7 @@ import java.util.concurrent.Executors
 /**
  * 방송 고르기 화면 (음악 앱 같은 배치)
  * - 위쪽 바: 로고 + "NEMO 라디오"
- * - 가운데: 방송 카드 3열 (정사각형, 방송사 색 배경 + 채널 이름)
+ * - 가운데: 방송 카드 3열 (정사각형, 방송사 색 배경 + 채널 이름 + 지금 프로그램)
  * - 아래쪽 고정 미니 플레이어: 방송사 사각형 + 방송 정보·상태 + 캐스트 버튼 + 재생/정지
  * - 재생은 PlaybackService가 맡고, 이 화면은 MediaController로 명령만 보냄 (화면을 닫아도 재생 유지)
  * - 최근에 들은 방송 순서는 이 기기(SharedPreferences)에만 저장
@@ -61,7 +63,16 @@ class MainActivity : AppCompatActivity() {
     // 방송 카드 (재생 중 표시를 바꾸기 위해 기억)
     private val tiles = mutableMapOf<String, Tile>()
 
-    private class Tile(val frame: FrameLayout, val badge: TextView)
+    private class Tile(val frame: FrameLayout, val badge: TextView, val program: TextView, val freq: String)
+
+    // 지금 프로그램 이름 갱신 (화면이 보일 때만 1분마다)
+    private val handler = Handler(Looper.getMainLooper())
+    private val guideTick = object : Runnable {
+        override fun run() {
+            loadPrograms()
+            handler.postDelayed(this, 60_000)
+        }
+    }
 
     // 앱 안 업데이트
     private val background = Executors.newSingleThreadExecutor()
@@ -85,7 +96,6 @@ class MainActivity : AppCompatActivity() {
         prefs = getSharedPreferences("radio", MODE_PRIVATE)
         // 캐스트 준비 (Google Play 서비스가 없는 기기면 캐스트 버튼만 숨김)
         try { CastContext.getSharedInstance(this) } catch (e: Exception) { }
-        enableOutputSwitcher(this)
         setContentView(buildUi())
         refresh()
         checkUpdate()
@@ -118,9 +128,11 @@ class MainActivity : AppCompatActivity() {
             controller?.addListener(playerListener)
             refresh()
         }, ContextCompat.getMainExecutor(this))
+        handler.post(guideTick)
     }
 
     override fun onStop() {
+        handler.removeCallbacks(guideTick)
         // 화면 연결만 끊음 (재생 중이면 서비스는 계속 재생)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -166,6 +178,26 @@ class MainActivity : AppCompatActivity() {
     private fun orderedStations(): List<Station> {
         val recent = recentIds().mapNotNull { Stations.byId(it) }
         return recent + Stations.ALL.filter { it !in recent }
+    }
+
+    // ===== 지금 프로그램 =====
+    private fun loadPrograms() {
+        if (background.isShutdown) return
+        // 재생 중인 방송을 먼저 받고 나머지 방송 (컨트롤러는 화면 스레드에서만 읽음)
+        val currentId = controller?.currentMediaItem?.mediaId
+        background.execute {
+            val order = Stations.ALL.sortedBy { if (it.id == currentId) 0 else 1 }
+            for (s in order) {
+                ProgramGuide.current(s)
+                runOnUiThread { if (!isDestroyed) showProgram(s.id) }
+            }
+        }
+    }
+
+    private fun showProgram(id: String) {
+        val tile = tiles[id] ?: return
+        tile.program.text = ProgramGuide.cached(id) ?: tile.freq
+        refresh()
     }
 
     // ===== 앱 안 업데이트 =====
@@ -244,11 +276,12 @@ class MainActivity : AppCompatActivity() {
             miniTitle.text = "방송을 고르세요"
         }
         val error = c?.playerError
+        val info = station?.let { ProgramGuide.cached(it.id) ?: it.freq } ?: ""
         miniStatus.text = when {
             c == null -> "재생 서비스에 연결 중…"
             error != null -> "재생 오류 (${error.errorCodeName}) — 다시 눌러 보세요"
-            !active -> where + (station?.let { "정지됨 · ${it.freq}" } ?: "정지됨")
-            c.playbackState == Player.STATE_READY && c.isPlaying -> where + "재생 중 · ${station?.freq ?: ""}"
+            !active -> where + (if (info.isEmpty()) "정지됨" else "정지됨 · $info")
+            c.playbackState == Player.STATE_READY && c.isPlaying -> where + "재생 중 · $info"
             else -> where + "연결 중…"
         }
         miniStatus.setTextColor(if (error != null) COLOR_ERROR else COLOR_SUB)
@@ -371,10 +404,16 @@ class MainActivity : AppCompatActivity() {
             )
         }
         bottom.addView(text(s.channel, 14f, Color.WHITE, bold = true).apply {
-            maxLines = 2
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        bottom.addView(text(s.freq, 11f, Color.argb(210, 255, 255, 255)))
+        val program = text(ProgramGuide.cached(s.id) ?: s.freq, 11f, Color.argb(220, 255, 255, 255)).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+            setLineSpacing(0f, 1.1f)
+        }
+        bottom.addView(program)
         frame.addView(bottom, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
         // 재생 중 표시 (오른쪽 위)
@@ -390,7 +429,7 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(8); marginEnd = dp(8)
         })
 
-        tiles[s.id] = Tile(frame, badge)
+        tiles[s.id] = Tile(frame, badge, program, s.freq)
         return frame
     }
 
