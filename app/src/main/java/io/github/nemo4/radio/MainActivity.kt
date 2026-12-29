@@ -1,22 +1,21 @@
 package io.github.nemo4.radio
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.text.SpannableStringBuilder
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
-import android.text.style.RelativeSizeSpan
-import android.text.style.StyleSpan
+import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -38,11 +37,12 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * 방송 고르기 화면
- * - 재생은 PlaybackService가 맡고, 이 화면은 MediaController로 명령만 보냄
- *   (그래서 화면을 닫아도 재생이 이어짐)
+ * 방송 고르기 화면 (음악 앱 같은 배치)
+ * - 위쪽 바: 로고 + "NEMO 라디오"
+ * - 가운데: 방송 카드 3열 (정사각형, 방송사 색 배경 + 채널 이름)
+ * - 아래쪽 고정 미니 플레이어: 방송사 사각형 + 방송 정보·상태 + 캐스트 버튼 + 재생/정지
+ * - 재생은 PlaybackService가 맡고, 이 화면은 MediaController로 명령만 보냄 (화면을 닫아도 재생 유지)
  * - 최근에 들은 방송 순서는 이 기기(SharedPreferences)에만 저장
- * - 위쪽 바: 앱 이름 + 캐스트 버튼(구글 홈·크롬캐스트), 새 버전이 있으면 업데이트 안내
  * - 캐스트 버튼·기기 선택 창이 AppCompat 화면을 필요로 해서 AppCompatActivity 사용
  */
 class MainActivity : AppCompatActivity() {
@@ -51,10 +51,17 @@ class MainActivity : AppCompatActivity() {
     private var controller: MediaController? = null
 
     private lateinit var prefs: SharedPreferences
-    private lateinit var nowName: TextView
-    private lateinit var nowStatus: TextView
-    private lateinit var playBtn: TextView
-    private val stationViews = mutableMapOf<String, TextView>()
+
+    // 미니 플레이어
+    private lateinit var miniArt: TextView
+    private lateinit var miniTitle: TextView
+    private lateinit var miniStatus: TextView
+    private lateinit var miniPlay: ImageView
+
+    // 방송 카드 (재생 중 표시를 바꾸기 위해 기억)
+    private val tiles = mutableMapOf<String, Tile>()
+
+    private class Tile(val frame: FrameLayout, val badge: TextView)
 
     // 앱 안 업데이트
     private val background = Executors.newSingleThreadExecutor()
@@ -190,15 +197,8 @@ class MainActivity : AppCompatActivity() {
                     updateBtn.isEnabled = true
                     updateText.text = "새 버전 ${u.tag} 설치 준비 완료"
                     updateBtn.text = "설치"
-                    if (canInstall()) {
-                        UpdateChecker.install(this, file)
-                    } else {
-                        // 처음 한 번: '이 앱에서 설치 허용' 설정 화면으로 보냄 → 돌아오면 onResume에서 설치
-                        downloaded = file
-                        updateText.text = "'이 출처 허용'을 켜고 돌아오세요"
-                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-                    }
                     updateBtn.setOnClickListener { installDownloaded(file) }
+                    installDownloaded(file)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -214,7 +214,9 @@ class MainActivity : AppCompatActivity() {
         if (canInstall()) {
             UpdateChecker.install(this, file)
         } else {
+            // 처음 한 번: '이 앱에서 설치 허용' 설정 화면으로 보냄 → 돌아오면 onResume에서 설치
             downloaded = file
+            updateText.text = "'이 출처 허용'을 켜고 돌아오세요"
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
         }
     }
@@ -223,7 +225,7 @@ class MainActivity : AppCompatActivity() {
 
     // ===== 화면 갱신 =====
     private fun refresh() {
-        if (!::nowName.isInitialized) return
+        if (!::miniTitle.isInitialized) return
         val c = controller
         val currentId = c?.currentMediaItem?.mediaId
         val active = c != null && isActive(c)
@@ -231,152 +233,259 @@ class MainActivity : AppCompatActivity() {
         val casting = c?.deviceInfo?.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
         val where = if (casting) "📺 캐스트 · " else ""
 
-        nowName.text = station?.title ?: "방송을 고르세요"
+        // 미니 플레이어
+        if (station != null) {
+            miniArt.text = station.brand
+            miniArt.background = brandGradient(station.brand, dp(6))
+            miniTitle.text = station.title
+        } else {
+            miniArt.text = "📻"
+            miniArt.background = brandGradient("", dp(6))
+            miniTitle.text = "방송을 고르세요"
+        }
         val error = c?.playerError
-        nowStatus.text = when {
+        miniStatus.text = when {
             c == null -> "재생 서비스에 연결 중…"
             error != null -> "재생 오류 (${error.errorCodeName}) — 다시 눌러 보세요"
             !active -> where + (station?.let { "정지됨 · ${it.freq}" } ?: "정지됨")
             c.playbackState == Player.STATE_READY && c.isPlaying -> where + "재생 중 · ${station?.freq ?: ""}"
             else -> where + "연결 중…"
         }
-        nowStatus.setTextColor(if (error != null) COLOR_ERROR else COLOR_SUB)
-        playBtn.text = if (active) "■  정지" else "▶  재생"
+        miniStatus.setTextColor(if (error != null) COLOR_ERROR else COLOR_SUB)
+        miniPlay.setImageResource(if (active) R.drawable.ic_stop else R.drawable.ic_play)
+        miniPlay.contentDescription = if (active) "정지" else "재생"
 
-        stationViews.forEach { (id, view) ->
+        // 재생 중인 카드 표시 (테두리 + ▶ 표시)
+        tiles.forEach { (id, tile) ->
             val on = active && id == currentId
-            view.background = rounded(if (on) COLOR_CARD_ON else COLOR_CARD, if (on) COLOR_ACCENT else COLOR_LINE)
+            tile.frame.foreground = if (on) outline(COLOR_ACCENT_LIGHT, dp(10)) else null
+            tile.badge.visibility = if (on) View.VISIBLE else View.GONE
         }
     }
 
     // ===== 화면 구성 (코드로 만듦) =====
     private fun buildUi(): View {
-        val root = LinearLayout(this).apply {
+        // 맨 바깥: 위쪽(스크롤 내용) + 아래쪽(고정 미니 플레이어)
+        val screen = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(24))
+            setBackgroundColor(COLOR_BG)
         }
 
-        // 위쪽 바: 앱 이름 + 캐스트 버튼
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(24))
+        }
+
+        // 위쪽 바: 로고 + NEMO 라디오
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(16))
         }
-        topBar.addView(text("📻 NEMO 라디오", 22f, Color.WHITE, bold = true),
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        try {
-            val castBtn = MediaRouteButton(this).apply { contentDescription = "구글 홈·크롬캐스트로 보내기" }
-            CastButtonFactory.setUpMediaRouteButton(applicationContext, castBtn)
-            topBar.addView(castBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
-        } catch (e: Exception) {
-            // 캐스트를 쓸 수 없는 기기
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_logo)
+            contentDescription = null
         }
-        root.addView(topBar, matchWidth())
-        root.addView(text("앱을 닫아도 알림창에서 계속 재생됩니다", 13f, COLOR_SUB).apply {
-            setPadding(0, 0, 0, dp(14))
+        topBar.addView(logo, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
+        topBar.addView(text("NEMO 라디오", 24f, Color.WHITE, bold = true).apply {
+            letterSpacing = -0.02f
         })
+        content.addView(topBar, matchWidth())
 
         // 새 버전 안내 (있을 때만 보임)
         updateCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(10), dp(10), dp(10))
-            background = rounded(COLOR_CARD_ON, COLOR_ACCENT)
+            background = rounded(COLOR_CARD, dp(12), COLOR_ACCENT)
             visibility = View.GONE
         }
         updateText = text("", 14f, Color.WHITE)
         updateBtn = text("업데이트", 14f, Color.WHITE, bold = true).apply {
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = rounded(COLOR_ACCENT, COLOR_ACCENT)
+            background = rounded(COLOR_ACCENT, dp(18))
             isClickable = true
             setOnClickListener { startUpdate() }
         }
         updateCard.addView(updateText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         updateCard.addView(updateBtn)
-        root.addView(updateCard, matchWidth().apply { bottomMargin = dp(12) })
+        content.addView(updateCard, matchWidth().apply { bottomMargin = dp(16) })
 
-        // 지금 방송 + 재생/정지
-        val nowCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(16))
-            background = rounded(COLOR_CARD, COLOR_LINE)
-        }
-        nowName = text("", 19f, Color.WHITE, bold = true)
-        nowStatus = text("", 14f, COLOR_SUB).apply { setPadding(0, dp(2), 0, dp(12)) }
-        playBtn = text("▶  재생", 17f, Color.WHITE, bold = true).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(14), 0, dp(14))
-            background = rounded(COLOR_ACCENT, COLOR_ACCENT)
-            isClickable = true
-            setOnClickListener { togglePlay() }
-        }
-        nowCard.addView(nowName)
-        nowCard.addView(nowStatus)
-        nowCard.addView(playBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        root.addView(nowCard, matchWidth())
-
-        root.addView(text("방송", 15f, Color.WHITE, bold = true).apply { setPadding(0, dp(20), 0, dp(8)) })
-
-        // 방송 카드 2열
-        orderedStations().chunked(2).forEach { pair ->
+        // 방송 카드 3열 (정사각형)
+        val gap = dp(8)
+        orderedStations().chunked(3).forEach { rowStations ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            pair.forEachIndexed { i, s ->
-                val card = stationCard(s)
-                row.addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (i == 0) marginEnd = dp(5) else marginStart = dp(5)
-                })
+            for (i in 0 until 3) {
+                val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (i > 0) marginStart = gap
+                }
+                val s = rowStations.getOrNull(i)
+                row.addView(if (s != null) stationTile(s) else View(this), lp)
             }
-            if (pair.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = dp(5) })
-            root.addView(row, matchWidth().apply { bottomMargin = dp(10) })
+            content.addView(row, matchWidth().apply { bottomMargin = gap })
         }
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
-            addView(root)
+            isVerticalScrollBarEnabled = false
+            addView(content)
         }
+        screen.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val mini = miniPlayer()
+        screen.addView(mini, matchWidth())
+
         // 상태 표시줄·내비게이션 바 영역만큼 띄움 (edge-to-edge)
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(screen) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            scroll.setPadding(bars.left, bars.top, bars.right, 0)
+            miniBar.setPadding(bars.left + dp(12), dp(8), bars.right + dp(4), bars.bottom + dp(8))
             insets
         }
-        return scroll
+        return screen
     }
 
-    private fun stationCard(s: Station): TextView {
-        val label = SpannableStringBuilder().apply {
-            append(s.brand, StyleSpan(Typeface.BOLD), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            append(" ")
-            append(s.channel)
-            append("\n")
-            val start = length
-            append(s.freq)
-            setSpan(RelativeSizeSpan(0.8f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(ForegroundColorSpan(COLOR_SUB), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        return text("", 15f, Color.WHITE).apply {
-            text = label
-            minHeight = dp(64)
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(10), dp(10))
-            background = rounded(COLOR_CARD, COLOR_LINE)
+    /** 방송 카드: 방송사 색 정사각형 + 방송사 이름(크게) + 채널·주파수(아래) */
+    private fun stationTile(s: Station): View {
+        val frame = SquareFrame(this).apply {
+            background = brandGradient(s.brand, dp(10))
+            clipToOutline = true
             isClickable = true
+            isFocusable = true
             contentDescription = "${s.title} ${s.freq} 재생"
             setOnClickListener { play(s) }
-            stationViews[s.id] = this
+        }
+        // 방송사 이름 (왼쪽 위, 크게)
+        frame.addView(text(s.brand, 22f, Color.WHITE, bold = true).apply {
+            setPadding(dp(10), dp(8), dp(10), 0)
+            alpha = 0.95f
+        }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
+
+        // 채널 이름 + 주파수 (왼쪽 아래, 아래쪽을 살짝 어둡게)
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(16), dp(8), dp(8))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(Color.argb(150, 0, 0, 0), Color.TRANSPARENT)
+            )
+        }
+        bottom.addView(text(s.channel, 14f, Color.WHITE, bold = true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        bottom.addView(text(s.freq, 11f, Color.argb(210, 255, 255, 255)))
+        frame.addView(bottom, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+
+        // 재생 중 표시 (오른쪽 위)
+        val badge = text("▶", 11f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(COLOR_ACCENT)
+            }
+            visibility = View.GONE
+        }
+        frame.addView(badge, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(8); marginEnd = dp(8)
+        })
+
+        tiles[s.id] = Tile(frame, badge)
+        return frame
+    }
+
+    /** 아래쪽 고정 미니 플레이어: 방송사 사각형 + 방송 정보 + 캐스트 + 재생/정지 */
+    private fun miniPlayer(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(COLOR_BAR)
+        }
+
+        miniArt = text("", 13f, Color.WHITE, bold = true).apply { gravity = Gravity.CENTER }
+        bar.addView(miniArt, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) })
+
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        miniTitle = text("", 16f, Color.WHITE, bold = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        miniStatus = text("", 13f, COLOR_SUB).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        info.addView(miniTitle)
+        info.addView(miniStatus)
+        bar.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        // 캐스트 버튼 (구글 홈·크롬캐스트)
+        try {
+            val castBtn = MediaRouteButton(this).apply { contentDescription = "구글 홈·크롬캐스트로 보내기" }
+            CastButtonFactory.setUpMediaRouteButton(applicationContext, castBtn)
+            bar.addView(castBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+        } catch (e: Exception) {
+            // 캐스트를 쓸 수 없는 기기
+        }
+
+        // 재생/정지
+        miniPlay = ImageView(this).apply {
+            setImageResource(R.drawable.ic_play)
+            scaleType = ImageView.ScaleType.CENTER
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { togglePlay() }
+            // 눌렀을 때 물결 효과
+            val ripple = android.util.TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
+            setBackgroundResource(ripple.resourceId)
+        }
+        bar.addView(miniPlay, LinearLayout.LayoutParams(dp(52), dp(52)))
+
+        // 위쪽 구분선 + 미니 플레이어 (화면 가장자리 여백은 buildUi의 인셋 처리에서 bar에 넣음)
+        miniBar = bar
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(COLOR_BAR)
+            addView(View(context).apply { setBackgroundColor(COLOR_LINE) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1))
+            addView(bar, matchWidth())
         }
     }
+
+    private lateinit var miniBar: LinearLayout
 
     private fun text(value: String, sizeSp: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = value
         textSize = sizeSp
         setTextColor(color)
+        includeFontPadding = false
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
-    private fun rounded(fill: Int, stroke: Int) = GradientDrawable().apply {
-        cornerRadius = dp(14).toFloat()
+    private fun rounded(fill: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
+        cornerRadius = radius.toFloat()
         setColor(fill)
-        setStroke(dp(2), stroke)
+        if (stroke != null) setStroke(dp(2), stroke)
+    }
+
+    private fun outline(color: Int, radius: Int) = GradientDrawable().apply {
+        cornerRadius = radius.toFloat()
+        setColor(Color.TRANSPARENT)
+        setStroke(dp(3), color)
+    }
+
+    /** 방송사별 색 (사진 대신 쓰는 카드 배경) */
+    private fun brandGradient(brand: String, radius: Int): GradientDrawable {
+        val colors = when (brand) {
+            "SBS" -> intArrayOf(0xFF3B82F6.toInt(), 0xFF1E3A8A.toInt())
+            "KBS" -> intArrayOf(0xFF06B6D4.toInt(), 0xFF155E75.toInt())
+            "MBC" -> intArrayOf(0xFFF43F5E.toInt(), 0xFF881337.toInt())
+            "EBS" -> intArrayOf(0xFF22C55E.toInt(), 0xFF14532D.toInt())
+            "CBS" -> intArrayOf(0xFFA855F7.toInt(), 0xFF4C1D95.toInt())
+            else -> intArrayOf(0xFF7048E8.toInt(), 0xFF3B2A86.toInt())
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+            cornerRadius = radius.toFloat()
+        }
     }
 
     private fun matchWidth() =
@@ -384,12 +493,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    /** 너비에 맞춰 높이를 같게 만드는 정사각형 카드 */
+    private class SquareFrame(context: Context) : FrameLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, widthMeasureSpec)
+        }
+    }
+
     companion object {
+        private val COLOR_BG = Color.parseColor("#0F1012")
+        private val COLOR_BAR = Color.parseColor("#1B1D21")
         private val COLOR_SUB = Color.parseColor("#ADB5BD")
         private val COLOR_ERROR = Color.parseColor("#FF8787")
         private val COLOR_CARD = Color.parseColor("#1E2125")
-        private val COLOR_CARD_ON = Color.parseColor("#2B2146")
-        private val COLOR_LINE = Color.parseColor("#2F3338")
+        private val COLOR_LINE = Color.parseColor("#2A2D32")
         private val COLOR_ACCENT = Color.parseColor("#845EF7")
+        private val COLOR_ACCENT_LIGHT = Color.parseColor("#E5DBFF")
     }
 }
