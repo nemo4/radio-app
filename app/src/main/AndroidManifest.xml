@@ -37,6 +37,19 @@
             android:name=".SavedActivity"
             android:exported="false" />
 
+        <!-- 공유 받기: Shazam·YouTube Music 등에서 [공유 → NEMO 라디오]로 곡을 저장한 곡에 담기 -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:label="NEMO 라디오에 담기"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!-- 실제 재생은 이 서비스가 맡음 (화면을 닫거나 최근 앱에서 지워도 재생 중이면 유지) -->
         <service
             android:name=".PlaybackService"

@@ -21,6 +21,8 @@
   - KBS·SBS·CBS는 나온 시각까지, MBC는 순서만. CBS는 앨범 이미지 없음. EBS는 게시판에만 올라와 홈페이지 열기 버튼만 제공
 - 저장한 곡: 선곡표에서 곡 옆 ＋를 누르면 담김(다시 누르면 빼기). 메인 위쪽 바 오른쪽 버튼으로 목록을 보고, 곡을 누르면 YouTube Music에서 듣기·YouTube에서 찾기·삭제
   - 이 기기에만 저장 (최대 500곡, 같은 곡은 한 번만). 앱을 지우면 함께 지워짐
+  - 공유 받기: Shazam·YouTube Music 등에서 [공유 → NEMO 라디오에 담기] → 제목·가수 확인(고칠 수 있음) 후 저장. 마지막으로 들은 방송·지금 프로그램도 함께 기록
+    - Shazam 링크는 곡 페이지의 구조 데이터(곡 이름·가수)와 앨범 이미지, YouTube 링크는 공개 oEmbed로 읽음
 - 아래쪽 미니 플레이어의 캐스트 버튼으로 구글 홈·크롬캐스트에 보내기 (구글 기본 미디어 수신기, 웹과 같음). 캐스트가 끊기면 휴대폰으로 돌아와 멈춘 상태로 대기
 - 앱 안 업데이트: 켤 때 GitHub Releases의 최신 버전을 확인
 - 방송사 토큰이 만료돼 끊기면 주소를 새로 받아 자동으로 다시 연결 (최대 3번)
@@ -39,6 +41,7 @@ app/src/main/java/io/github/nemo4/radio/
 ├── PlaylistActivity.kt # 선곡표 화면 (곡마다 ＋ 저장 버튼)
 ├── SongStore.kt       # 저장한 곡 (이 기기 SharedPreferences, JSON)
 ├── SavedActivity.kt   # 저장한 곡 화면
+├── ShareActivity.kt   # 공유 받기 (Shazam 등에서 보낸 곡을 저장한 곡에 담기)
 ├── PlaybackService.kt # Media3 재생 서비스 (포그라운드 재생, 알림, 자동 재연결, 휴대폰↔캐스트 전환)
 ├── Cast.kt            # 캐스트 설정(기본 미디어 수신기) + 재생 항목 ↔ 캐스트 항목 변환
 ├── UpdateChecker.kt   # 앱 안 업데이트 (최신 릴리스 확인 → APK 받기 → 설치 화면)
